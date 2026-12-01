@@ -1,5 +1,6 @@
 
-export const config = { runtime: 'edge' };
+export const config = { runtime: 'edge', regions: ['hkg1'] };
+export const path = '/api/xhs-mcp';
 /**
  * xhs-mcp.mjs —— 小红书 MCP 服务器（Netlify Function · 单文件版）
  * ============================================================================
