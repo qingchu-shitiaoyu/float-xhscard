@@ -1,6 +1,11 @@
 
 export const config = { runtime: 'edge', regions: ['hkg1'] };
 export const path = '/api/xhs-mcp';
+export const headers = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, mcp-session-id',
+};
 /**
  * xhs-mcp.mjs —— 小红书 MCP 服务器（Netlify Function · 单文件版）
  * ============================================================================
