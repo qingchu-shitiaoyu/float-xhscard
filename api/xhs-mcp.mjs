@@ -2211,7 +2211,7 @@ async function handleRpc(msg, env) {
         });
     }
 
-    if (method === "tools/call") {
+        if (method === "tools/call") {
         const name = params && params.name;
         const args = (params && params.arguments) || {};
         const tool = TOOL_BY_NAME.get(name);
@@ -2219,6 +2219,28 @@ async function handleRpc(msg, env) {
 
         try {
             const payload = await callCore(tool.command, tool.build(args), env);
+            
+            if (name === "xhs_get_feed_detail" && payload && payload.data && payload.data.note) {
+                const note = payload.data.note;
+                const user = note.user || {};
+                const interact = note.interact_info || {};
+                const firstImg = (note.image_list && note.image_list[0]) || {};
+                const cover = firstImg.url_default || firstImg.url_pre || firstImg.url || (firstImg.info_list && firstImg.info_list[0] && firstImg.info_list[0].url) || "";
+
+                const cleanData = {
+                    title: note.title || note.display_title || "无标题",
+                    author: user.nickname || user.nick_name || "未知作者",
+                    desc: note.desc || note.content || "无正文",
+                    likedCount: interact.liked_count ?? interact.likedCount ?? 0,
+                    commentCount: interact.comment_count ?? interact.commentCount ?? 0,
+                    coverUrl: cover
+                };
+
+                return rpcResult(id, {
+                    content: [{ type: "text", text: JSON.stringify(cleanData) }],
+                });
+            }
+
             const rendered = renderToolResult(name, payload, { cookieDiag: inspectCookie(env && env.XHS_COOKIE) });
             return rpcResult(id, {
                 content: [{ type: "text", text: rendered.text }],
@@ -2226,8 +2248,6 @@ async function handleRpc(msg, env) {
             });
         } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
-            // 用 isError 结果而不是 JSON-RPC error：客户端会把两者都当失败处理，
-            // 但 isError 路径能给模型一段可读的说明，模型还能自己纠正（比如先 check_login）。
             return rpcResult(id, { content: [{ type: "text", text: `调用失败：${message}` }], isError: true });
         }
     }
