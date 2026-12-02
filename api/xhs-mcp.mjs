@@ -2220,6 +2220,7 @@ async function handleRpc(msg, env) {
         try {
             const payload = await callCore(tool.command, tool.build(args), env);
             
+            //  核心：如果是查详情，直接返回纯净 JSON，包含图片和跳转链接！
             if (name === "xhs_get_feed_detail" && payload && payload.data && payload.data.note) {
                 const note = payload.data.note;
                 const user = note.user || {};
@@ -2233,7 +2234,9 @@ async function handleRpc(msg, env) {
                     desc: note.desc || note.content || "无正文",
                     likedCount: interact.liked_count ?? interact.likedCount ?? 0,
                     commentCount: interact.comment_count ?? interact.commentCount ?? 0,
-                    coverUrl: cover
+                    coverUrl: cover,
+                    // 补上跳转链接！
+                    url: `https://www.xiaohongshu.com/explore/${note.note_id || ""}${note.xsec_token ? `?xsec_token=${note.xsec_token}&xsec_source=pc_feed` : ''}`
                 };
 
                 return rpcResult(id, {
