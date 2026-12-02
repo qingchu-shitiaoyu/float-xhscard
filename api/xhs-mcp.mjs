@@ -2431,10 +2431,7 @@ async function handleDiagnostics(url, env, request) {
 
 export default async function handler(request, context) {
   try {
-    // ⚠️ 修复核心：在 Vercel Edge 环境中，通过 context 或全局 process 获取环境变量
     const env = (typeof process !== "undefined" && process.env) ? process.env : {};
-    
-    // 兼容 Vercel 获取 Host 和 Protocol 的方式
     const protocol = request.headers.get('x-forwarded-proto') || 'https';
     const host = request.headers.get('host') || 'localhost';
     const url = new URL(request.url, `${protocol}://${host}`);
@@ -2456,25 +2453,31 @@ export default async function handler(request, context) {
         if (url.searchParams.get("resolve_share")) {
             const rawText = url.searchParams.get("resolve_share");
             try {
-                const linkMatch = rawText.match(/https?:\/\/(?:www\.)?(?:xiaohongshu\.com\/(?:explore|discovery\/item)\/([a-zA-Z0-9]+)|xhslink\.(?:cn|com)\/[a-zA-Z0-9_/?&=]+)/i);
-                if (!linkMatch) return json({ ok: false, error: "未找到小红书链接" }, 400);
-
-                let targetUrl = linkMatch[0];
-                let noteId = linkMatch[1] || "";
+                // 优先提取长链接，如果没有，再提取短链接
+                const longMatch = rawText.match(/https?:\/\/www\.xiaohongshu\.com\/(?:explore|discovery\/item)\/([a-zA-Z0-9]+)\?[^\s]+/i);
+                const shortMatch = rawText.match(/https?:\/\/xhslink\.(?:cn|com)\/[a-zA-Z0-9_/?&=]+/i);
+                
+                let targetUrl = longMatch ? longMatch[0] : (shortMatch ? shortMatch[0] : "");
+                let noteId = longMatch ? longMatch[1] : "";
                 let xsecToken = "";
+
+                if (!targetUrl) return json({ ok: false, error: "未找到有效链接" }, 400, CORS_HEADERS);
 
                 try {
                     const u = new URL(targetUrl);
                     xsecToken = u.searchParams.get("xsec_token") || "";
                 } catch(e) {}
 
-                // 短链 302 重定向解析出真正 noteId 与 token
+                // 如果是短链，去请求跳转（带 UA 伪装）
                 if (!noteId) {
                     const controller = new AbortController();
-                    const timeoutId = setTimeout(() => controller.abort(), 4000);
+                    const timeoutId = setTimeout(() => controller.abort(), 5000);
                     try {
                         const resp = await fetch(targetUrl, {
-                            headers: { 'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' },
+                            headers: { 
+                                'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+                                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+                            },
                             redirect: 'follow',
                             signal: controller.signal
                         });
@@ -2482,30 +2485,25 @@ export default async function handler(request, context) {
                         const finalUrl = resp.url || "";
                         const idMatch = finalUrl.match(/xiaohongshu\.com\/(?:explore|discovery\/item)\/([a-zA-Z0-9]+)/);
                         if (idMatch) noteId = idMatch[1];
+                        
                         try {
                             const u = new URL(finalUrl);
                             xsecToken = u.searchParams.get("xsec_token") || xsecToken;
                         } catch(e) {}
                     } catch (fetchErr) {
                         clearTimeout(timeoutId);
+                        // 短链彻底失败时，如果没拿到 ID，直接报错
+                        if (!noteId) return json({ ok: false, error: "短链解析失败" }, 400, CORS_HEADERS);
                     }
                 }
 
-                if (!noteId) return json({ ok: false, error: "无法解析小红书笔记ID" }, 400);
+                if (!noteId) return json({ ok: false, error: "无法解析出笔记ID" }, 400, CORS_HEADERS);
 
-                // 检查缓存池
-                const cachedNote = globalThis.__XHS_NOTE_CACHE__.get(noteId);
-
-                // 请求详情
+                // 4. 拿到 ID 后，直接调核心函数抓取数据
                 let res = await callCore("get-feed-detail", { feed_id: noteId, xsec_token: xsecToken }, env);
                 let note = (res && res.data && res.data.note) || {};
 
-                // 缺 token 导致没标题时，直接使用缓存兜底
-                if (!note.title && !note.desc && cachedNote) {
-                    return json({ ok: true, noteId, note: cachedNote });
-                }
-
-                // 仍为空则按 ID 自动逆向搜索补齐
+                // 5. 如果拿不到正文，用搜索接口兜底（输入 ID 硬搜）
                 if (!note.title && !note.desc) {
                     const sRes = await callCore("search", { keyword: noteId, page: 1 }, env);
                     const hit = sRes?.feeds?.[0];
@@ -2516,13 +2514,16 @@ export default async function handler(request, context) {
                             note: {
                                 title: hit.title || hit.display_title || "小红书笔记",
                                 author: hit.author || hit.nickname || "小红书用户",
-                                likedCount: hit.liked_count || 0, commentCount: 0, collectedCount: 0,
+                                likedCount: hit.liked_count || 0, 
+                                commentCount: 0, 
+                                collectedCount: 0,
                                 coverUrl: hitCover ? hitCover.replace(/^http:\/\//, 'https://') : ""
                             }
-                        });
+                        }, 200, CORS_HEADERS);
                     }
                 }
 
+                // 6. 组装前端要的数据返回
                 const user = note.user || {};
                 const interact = note.interact_info || {};
                 const firstImg = (note.image_list && note.image_list[0]) || {};
@@ -2538,9 +2539,10 @@ export default async function handler(request, context) {
                         collectedCount: interact.collected_count ?? interact.collectedCount ?? 0,
                         coverUrl: cover ? cover.replace(/^http:\/\//, 'https://') : ""
                     }
-                });
+                }, 200, CORS_HEADERS);
+
             } catch (e) {
-                return json({ ok: false, error: e.message }, 500);
+                return json({ ok: false, error: e.message }, 500, CORS_HEADERS);
             }
         }
         
@@ -2566,9 +2568,9 @@ export default async function handler(request, context) {
                         type: note.type || "normal",
                         coverUrl: cover ? cover.replace(/^http:\/\//, 'https://') : ""
                     }
-                });
+                }, 200, CORS_HEADERS);
             } catch (e) {
-                return json({ ok: false, error: e.message }, 500);
+                return json({ ok: false, error: e.message }, 500, CORS_HEADERS);
             }
         }
 
@@ -2589,11 +2591,11 @@ export default async function handler(request, context) {
             cookie_configured: !!(env && env.XHS_COOKIE), auth_required: !!(env && env.MCP_KEY),
             mcp_endpoint: url.origin + url.pathname, diagnostics: url.origin + url.pathname + "?check=1",
             hint: "把这个地址填进 ai-virtual-phone 的设置 -> 工具(MCP) -> 服务器 URL",
-        });
+        }, 200, CORS_HEADERS);
     }
 
     // POST 请求处理 (MCP协议)
-    if (request.method !== "POST") return json({ error: "只接受 POST（MCP 协议）。GET 可以用来探活。" }, 405);
+    if (request.method !== "POST") return json({ error: "只接受 POST（MCP 协议）。GET 可以用来探活。" }, 405, CORS_HEADERS);
     if (env && env.MCP_KEY) {
         const auth = request.headers.get("Authorization") || "";
         if (auth !== `Bearer ${env.MCP_KEY}`) return json({ error: "Unauthorized" }, 401, { "WWW-Authenticate": 'Bearer realm="xhs-mcp"' });
