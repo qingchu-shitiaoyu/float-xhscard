@@ -2233,8 +2233,10 @@ async function handleRpc(msg, env) {
                     title: note.title || note.display_title || "无标题",
                     author: user.nickname || user.nick_name || "未知作者",
                     desc: note.desc || note.content || "无正文",
-                    likedCount: interact.liked_count ?? interact.likedCount ?? 0,
-                    commentCount: interact.comment_count ?? interact.commentCount ?? 0,
+                    // 补全所有互动数据，支持多种命名，防止丢失
+                    likedCount: interact.liked_count ?? interact.likedCount ?? note.liked_count ?? 0,
+                    commentCount: interact.comment_count ?? interact.commentCount ?? note.comment_count ?? 0,
+                    collectedCount: interact.collected_count ?? interact.collectedCount ?? note.collected_count ?? 0, // 👈 这是补上的收藏数
                     coverUrl: cover,
                     // 提取真实网页跳转链接
                     url: `https://www.xiaohongshu.com/explore/${note.note_id || ""}${note.xsec_token ? `?xsec_token=${note.xsec_token}&xsec_source=pc_feed` : ''}`
@@ -2256,7 +2258,6 @@ async function handleRpc(msg, env) {
             return rpcResult(id, { content: [{ type: "text", text: `调用失败：${message}` }], isError: true });
         }
     }
-
     if (isNotification) return new Response(null, { status: 202, headers: CORS_HEADERS });
     return rpcError(id, -32601, `Method not found: ${method}`);
 }
