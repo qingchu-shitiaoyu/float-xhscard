@@ -2211,7 +2211,7 @@ async function handleRpc(msg, env) {
         });
     }
 
-        if (method === "tools/call") {
+    if (method === "tools/call") {
         const name = params && params.name;
         const args = (params && params.arguments) || {};
         const tool = TOOL_BY_NAME.get(name);
@@ -2220,12 +2220,13 @@ async function handleRpc(msg, env) {
         try {
             const payload = await callCore(tool.command, tool.build(args), env);
             
-            //  核心：如果是查详情，直接返回纯净 JSON，包含图片和跳转链接！
+            // 核心：如果是查详情，直接返回纯净 JSON，不走纯文本！
             if (name === "xhs_get_feed_detail" && payload && payload.data && payload.data.note) {
                 const note = payload.data.note;
                 const user = note.user || {};
                 const interact = note.interact_info || {};
                 const firstImg = (note.image_list && note.image_list[0]) || {};
+                // 提取高清封面图
                 const cover = firstImg.url_default || firstImg.url_pre || firstImg.url || (firstImg.info_list && firstImg.info_list[0] && firstImg.info_list[0].url) || "";
 
                 const cleanData = {
@@ -2235,7 +2236,7 @@ async function handleRpc(msg, env) {
                     likedCount: interact.liked_count ?? interact.likedCount ?? 0,
                     commentCount: interact.comment_count ?? interact.commentCount ?? 0,
                     coverUrl: cover,
-                    // 补上跳转链接！
+                    // 提取真实网页跳转链接
                     url: `https://www.xiaohongshu.com/explore/${note.note_id || ""}${note.xsec_token ? `?xsec_token=${note.xsec_token}&xsec_source=pc_feed` : ''}`
                 };
 
@@ -2244,6 +2245,7 @@ async function handleRpc(msg, env) {
                 });
             }
 
+            // 其他工具照旧返回纯文本
             const rendered = renderToolResult(name, payload, { cookieDiag: inspectCookie(env && env.XHS_COOKIE) });
             return rpcResult(id, {
                 content: [{ type: "text", text: rendered.text }],
