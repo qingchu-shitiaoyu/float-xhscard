@@ -2427,13 +2427,15 @@ async function handleDiagnostics(url, env, request) {
     return htmlPage(diagPageHtml({ level, title, verdict, reasons, next, details, raw: rawText }));
 }
 
-// ── Netlify Function 入口 ───────────────────────────────────────────────────
+// ── Netlify / Vercel Function 入口 ──────────────────────────────────────────
 
-// 请将这段完整代码复制到你的 Vercel 项目中的 xhs-mcp.mjs
 export default async function handler(request, context) {
-  try { // <--- try 必须在这里
+  try {
+    // ⚠️ 修复核心：在 Vercel Edge 环境中，通过 context 或全局 process 获取环境变量
     const env = (typeof process !== "undefined" && process.env) ? process.env : {};
-    const protocol = request.headers.get('x-forwarded-proto') || 'http';
+    
+    // 兼容 Vercel 获取 Host 和 Protocol 的方式
+    const protocol = request.headers.get('x-forwarded-proto') || 'https';
     const host = request.headers.get('host') || 'localhost';
     const url = new URL(request.url, `${protocol}://${host}`);
 
@@ -2442,13 +2444,15 @@ export default async function handler(request, context) {
     }
 
     if (request.method === "GET") {
+        // 1. 体检页
         if (url.searchParams.get("check")) {
             return await handleDiagnostics(url, env, request);
         }
         
-        // 智能内存缓存池：暂存原生 xhs_search 出来的卡片信息
+        // 2. 初始化缓存池
         globalThis.__XHS_NOTE_CACHE__ = globalThis.__XHS_NOTE_CACHE__ || new Map();
 
+        // 3. 处理前端插件发来的分享链接解析（GET 请求）
         if (url.searchParams.get("resolve_share")) {
             const rawText = url.searchParams.get("resolve_share");
             try {
@@ -2489,37 +2493,30 @@ export default async function handler(request, context) {
 
                 if (!noteId) return json({ ok: false, error: "无法解析小红书笔记ID" }, 400);
 
-                // 1. 优先检查搜索缓存池（AI原生搜索过的直接命中）
+                // 检查缓存池
                 const cachedNote = globalThis.__XHS_NOTE_CACHE__.get(noteId);
 
-                // 2. 正常请求详情
+                // 请求详情
                 let res = await callCore("get-feed-detail", { feed_id: noteId, xsec_token: xsecToken }, env);
                 let note = (res && res.data && res.data.note) || {};
 
-                // 3. 缺 token 导致没标题时，直接使用缓存兜底
+                // 缺 token 导致没标题时，直接使用缓存兜底
                 if (!note.title && !note.desc && cachedNote) {
-                    return json({
-                        ok: true,
-                        noteId,
-                        note: cachedNote
-                    });
+                    return json({ ok: true, noteId, note: cachedNote });
                 }
 
-                // 4. 仍为空则按 ID 自动逆向搜索补齐
+                // 仍为空则按 ID 自动逆向搜索补齐
                 if (!note.title && !note.desc) {
                     const sRes = await callCore("search", { keyword: noteId, page: 1 }, env);
                     const hit = sRes?.feeds?.[0];
                     if (hit) {
                         const hitCover = hit.cover?.url_default || hit.cover?.url || "";
                         return json({
-                            ok: true,
-                            noteId,
+                            ok: true, noteId,
                             note: {
                                 title: hit.title || hit.display_title || "小红书笔记",
                                 author: hit.author || hit.nickname || "小红书用户",
-                                likedCount: hit.liked_count || 0,
-                                commentCount: 0,
-                                collectedCount: 0,
+                                likedCount: hit.liked_count || 0, commentCount: 0, collectedCount: 0,
                                 coverUrl: hitCover ? hitCover.replace(/^http:\/\//, 'https://') : ""
                             }
                         });
@@ -2532,8 +2529,7 @@ export default async function handler(request, context) {
                 const cover = firstImg.url_default || firstImg.url_pre || firstImg.url || (firstImg.info_list && firstImg.info_list[0] && firstImg.info_list[0].url) || "";
 
                 return json({
-                    ok: true,
-                    noteId,
+                    ok: true, noteId,
                     note: {
                         title: note.title || note.display_title || "小红书笔记",
                         author: user.nickname || user.nick_name || "小红书用户",
@@ -2548,6 +2544,7 @@ export default async function handler(request, context) {
             }
         }
         
+        // 4. 纯卡片请求
         if (url.searchParams.get("card_note_id")) {
             const noteId = url.searchParams.get("card_note_id");
             try {
@@ -2575,6 +2572,7 @@ export default async function handler(request, context) {
             }
         }
 
+        // 5. 图片代理
         if (url.searchParams.get("img")) {
             try {
                 const imgUrl = url.searchParams.get("img");
@@ -2585,6 +2583,7 @@ export default async function handler(request, context) {
             }
         }
         
+        // 6. 默认探活页
         return json({
             status: "ok", server: SERVER_INFO, tools: TOOLS.length, tool_names: TOOLS.map(t => t.name),
             cookie_configured: !!(env && env.XHS_COOKIE), auth_required: !!(env && env.MCP_KEY),
@@ -2593,6 +2592,7 @@ export default async function handler(request, context) {
         });
     }
 
+    // POST 请求处理 (MCP协议)
     if (request.method !== "POST") return json({ error: "只接受 POST（MCP 协议）。GET 可以用来探活。" }, 405);
     if (env && env.MCP_KEY) {
         const auth = request.headers.get("Authorization") || "";
@@ -2616,7 +2616,7 @@ export default async function handler(request, context) {
     } catch (err) {
         return rpcError(body && body.id, -32603, err instanceof Error ? err.message : String(err));
     }
-  } catch (globalError) { // <--- 整个函数最外层、最后的 catch
+  } catch (globalError) {
       return new Response(JSON.stringify({ 
           ok: false, 
           error: "全局捕获异常: " + globalError.message,
